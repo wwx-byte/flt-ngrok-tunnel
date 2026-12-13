@@ -1,0 +1,77 @@
+name: Verify and package tunnel
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  executable:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Verify application
+        run: |
+          test -z "$(gofmt -l *.go)"
+          go mod verify
+          go vet ./...
+          go test -race ./...
+      - name: Build and verify standalone executable
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          mkdir -p release
+          go build -trimpath -ldflags "-s -w -X main.version=${GITHUB_REF_NAME}" -o "release/tunnel-linux-${{ matrix.arch }}" .
+          "release/tunnel-linux-${{ matrix.arch }}" -version
+          "release/tunnel-linux-${{ matrix.arch }}" -help
+          if "release/tunnel-linux-${{ matrix.arch }}" -config /nonexistent/tunnel.json; then
+            echo 'Missing config must fail'
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tunnel-linux-${{ matrix.arch }}
+          path: release/tunnel-linux-${{ matrix.arch }}
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: executable
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tunnel-linux-*
+          path: assets
+          merge-multiple: true
+      - name: Publish executables and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp tunnel.example.json assets/
+          cd assets
+          sha256sum tunnel-linux-amd64 tunnel-linux-arm64 tunnel.example.json > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" ./* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

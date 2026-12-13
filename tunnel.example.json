@@ -1,0 +1,5 @@
+{
+  "authtoken": "",
+  "url": "https://your-assigned-name.ngrok-free.app",
+  "upstream": "http://127.0.0.1:8766"
+}
